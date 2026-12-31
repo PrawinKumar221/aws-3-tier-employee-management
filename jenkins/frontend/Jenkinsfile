@@ -1,0 +1,99 @@
+pipeline {
+    agent any
+
+    environment {
+        AWS_REGION = 'ap-south-1'
+        ECR_REPOSITORY = 'employee-management-frontend'
+        IMAGE_NAME = 'employee-management-frontend'
+    }
+
+    stages {
+
+        stage('SCM Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('React Build') {
+            steps {
+                dir('frontend') {
+                    sh '''
+                        npm ci
+                        npm run build
+                    '''
+                }
+            }
+        }
+
+        stage('SonarCloud Code Quality') {
+            steps {
+                script {
+                    def scannerHome = tool 'SonarScanner'
+
+                    withSonarQubeEnv('SonarCloud') {
+                        sh """
+                            ${scannerHome}/bin/sonar-scanner \
+                              -Dsonar.projectKey=PrawinKumar221_aws-3-tier-employee-management-frontend \
+                              -Dsonar.organization=prawinkumar221 \
+                              -Dsonar.sources=frontend/src \
+                              -Dsonar.exclusions=**/node_modules/**,**/dist/**,**/coverage/**
+                        """
+                    }
+                }
+            }
+        }
+
+        stage('Container Build') {
+            steps {
+                sh '''
+                    docker build \
+                      -t ${IMAGE_NAME}:${BUILD_NUMBER} \
+                      -t ${IMAGE_NAME}:latest \
+                      ./frontend
+                '''
+            }
+        }
+
+        stage('ECR Push') {
+            steps {
+                sh '''
+                    set -e
+
+                    ECR_URI=$(aws ecr describe-repositories \
+                      --repository-names ${ECR_REPOSITORY} \
+                      --region ${AWS_REGION} \
+                      --query 'repositories[0].repositoryUri' \
+                      --output text)
+
+                    aws ecr get-login-password --region ${AWS_REGION} | \
+                      docker login --username AWS --password-stdin \
+                      "$(echo ${ECR_URI} | cut -d/ -f1)"
+
+                    docker tag ${IMAGE_NAME}:${BUILD_NUMBER} \
+                      ${ECR_URI}:${BUILD_NUMBER}
+
+                    docker tag ${IMAGE_NAME}:latest \
+                      ${ECR_URI}:latest
+
+                    docker push ${ECR_URI}:${BUILD_NUMBER}
+                    docker push ${ECR_URI}:latest
+                '''
+            }
+        }
+    }
+
+    post {
+        success {
+            echo 'Frontend CI pipeline completed successfully.'
+        }
+
+        failure {
+            echo 'Frontend CI pipeline failed. Check the stage logs.'
+        }
+
+        always {
+            echo 'Frontend pipeline execution finished.'
+        }
+    }
+}
