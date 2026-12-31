@@ -1,0 +1,103 @@
+
+pipeline {
+    agent any
+
+    environment {
+        AWS_REGION = 'ap-south-1'
+        ECR_REPOSITORY = 'employee-management-backend'
+        IMAGE_NAME = 'employee-management-backend'
+    }
+
+    stages {
+
+        stage('SCM Checkout') {
+            steps {
+                checkout scm
+            }
+        }
+
+        stage('Maven Build') {
+            steps {
+                dir('backend') {
+                    sh '''
+                        chmod +x mvnw
+                        ./mvnw clean verify
+                    '''
+                }
+            }
+        }
+
+        stage('SonarCloud Code Quality') {
+            steps {
+                script {
+                    def scannerHome = tool 'SonarScanner'
+
+                    withSonarQubeEnv('SonarCloud') {
+                        sh """
+                            ${scannerHome}/bin/sonar-scanner \
+                              -Dsonar.projectKey=PrawinKumar221_aws-3-tier-employee-management-backend \
+                              -Dsonar.organization=prawinkumar221 \
+                              -Dsonar.sources=backend/src/main/java \
+                              -Dsonar.tests=backend/src/test/java \
+                              -Dsonar.java.binaries=backend/target/classes \
+                              -Dsonar.java.test.binaries=backend/target/test-classes \
+                              -Dsonar.exclusions=**/target/**,**/generated/**
+                        """
+                    }
+                }
+            }
+        }
+
+        stage('Container Build') {
+            steps {
+                sh '''
+                    docker build \
+                      -t ${IMAGE_NAME}:${BUILD_NUMBER} \
+                      -t ${IMAGE_NAME}:latest \
+                      ./backend
+                '''
+            }
+        }
+
+        stage('ECR Push') {
+            steps {
+                sh '''
+                    set -e
+
+                    ECR_URI=$(aws ecr describe-repositories \
+                      --repository-names ${ECR_REPOSITORY} \
+                      --region ${AWS_REGION} \
+                      --query 'repositories[0].repositoryUri' \
+                      --output text)
+
+                    aws ecr get-login-password --region ${AWS_REGION} | \
+                      docker login --username AWS --password-stdin \
+                      "$(echo ${ECR_URI} | cut -d/ -f1)"
+
+                    docker tag ${IMAGE_NAME}:${BUILD_NUMBER} \
+                      ${ECR_URI}:${BUILD_NUMBER}
+
+                    docker tag ${IMAGE_NAME}:latest \
+                      ${ECR_URI}:latest
+
+                    docker push ${ECR_URI}:${BUILD_NUMBER}
+                    docker push ${ECR_URI}:latest
+                '''
+            }
+        }
+    }
+
+    post {
+        success {
+            echo 'Backend CI pipeline completed successfully.'
+        }
+
+        failure {
+            echo 'Backend CI pipeline failed. Check the stage logs.'
+        }
+
+        always {
+            echo 'Backend pipeline execution finished.'
+        }
+    }
+}
